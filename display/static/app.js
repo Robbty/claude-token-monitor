@@ -358,6 +358,22 @@ damit eine neue Session mit HANDOVER.md als Kontext starten kann.
         `${used.toLocaleString("de-DE")} Token verbraucht (${pctUsed}%)\n` +
         `${ctx.toLocaleString("de-DE")} Token Kontextfenster gesamt`;
 
+    // Marke im Balken: ab hier komprimiert Claude Code den Chat von selbst
+    // (kommt vom Server, abgeleitet aus Claude Codes Einstellungen).
+    const limitEl = rowEl.querySelector(".bar__limit");
+    const compactAt = empty ? null : snap.compact_at;
+    limitEl.classList.toggle("hidden", !(compactAt > 0 && compactAt < ctx));
+    limitEl.classList.toggle("bar__limit--warn", !!snap.compact_before_rollover);
+    if (compactAt > 0) {
+      limitEl.style.left = `${((compactAt / ctx) * 100).toFixed(2)}%`;
+      bar.title +=
+        `\nKomprimierung ab etwa ${compactAt.toLocaleString("de-DE")} Token` +
+        (snap.compact_source === "auto" ? " (Vorgabe „auto“)" : " (gespeichert)") +
+        (snap.compact_before_rollover ? "\nAchtung: vor deiner Rollover-Marke" : "");
+    } else if (snap.compact_source === "off") {
+      bar.title += "\nAutomatische Komprimierung ausgeschaltet";
+    }
+
     const cwdElRow = rowEl.querySelector(".cwd");
     const cwdShort = snap.session_cwd_short ?? snap.session_cwd ?? "(unbekannt)";
     cwdElRow.textContent = "";
@@ -758,11 +774,13 @@ damit eine neue Session mit HANDOVER.md als Kontext starten kann.
     if (planSettings.plan_widget.enabled) startPlanPolling();
   }
 
-  async function patchPlanSettings(patch) {
+  const patchPlanSettings = (patch) => patchSettings({ plan_widget: patch });
+
+  async function patchSettings(patch) {
     const r = await fetch("/settings", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan_widget: patch }),
+      body: JSON.stringify(patch),
     });
     const j = await r.json();
     if (j.settings) {
@@ -771,7 +789,16 @@ damit eine neue Session mit HANDOVER.md als Kontext starten kann.
     }
   }
 
+  const LIMITS_NOTIFY = document.getElementById("ps-limits-notify");
+  const LIMITS_ROLLOVER = document.getElementById("ps-limits-rollover");
+  LIMITS_NOTIFY.addEventListener("change", () =>
+    patchSettings({ limits: { notify: LIMITS_NOTIFY.checked } }));
+  LIMITS_ROLLOVER.addEventListener("change", () =>
+    patchSettings({ limits: { rollover_percent: Number(LIMITS_ROLLOVER.value) || 0 } }));
+
   function syncSettingsUI() {
+    LIMITS_NOTIFY.checked = planSettings?.limits?.notify ?? true;
+    LIMITS_ROLLOVER.value = planSettings?.limits?.rollover_percent ?? 0;
     const pw = planSettings?.plan_widget;
     if (!pw) return;
     document.getElementById("ps-enabled").checked = !!pw.enabled;

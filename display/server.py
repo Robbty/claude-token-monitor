@@ -111,6 +111,15 @@ DEFAULT_SETTINGS = {
     "display": {
         "sort": "usage",
     },
+    # Context-limit watch. notify: desktop message (notify-send) when the
+    # context window or the auto-compact point of a model changes.
+    # rollover_percent: the user's own "start a new chat" mark in percent of
+    # the full context window; 0 = none. Sessions that compact before reaching
+    # it are flagged on the card and reported once.
+    "limits": {
+        "notify": True,
+        "rollover_percent": 0,
+    },
 }
 
 DISPLAY_SORT_MODES = ("usage", "dir", "start")
@@ -217,7 +226,19 @@ def _load_settings() -> dict:
     disp_in = data.get("display") or {}
     if isinstance(disp_in, dict) and disp_in.get("sort") in DISPLAY_SORT_MODES:
         merged["display"]["sort"] = disp_in["sort"]
+    _merge_limits(data.get("limits"), merged["limits"])
     return merged
+
+
+def _merge_limits(src, dst: dict) -> None:
+    """Copy valid context-limit settings from src over dst."""
+    if not isinstance(src, dict):
+        return
+    if isinstance(src.get("notify"), bool):
+        dst["notify"] = src["notify"]
+    if "rollover_percent" in src:
+        dst["rollover_percent"] = _clamp_int(
+            src["rollover_percent"], 0, 99, dst["rollover_percent"])
 
 
 def _save_settings(data: dict) -> None:
@@ -412,12 +433,330 @@ def _tilde(path: str | None) -> str | None:
     return path
 
 
+# --- context limits -------------------------------------------------------
+#
+# Two different numbers decide when a chat is "full": the model's context
+# window (1M for all current models) and Claude Code's auto-compact window,
+# which may be much smaller. Since 2.1.354 (Opus 5.6) an unsaved window means
+# "auto" = 400k on 1M models, and a window saved with /autocompact for the
+# previous model version is NOT carried over — so a model update silently moves
+# the compaction from ~967k to ~367k. The session file names neither number;
+# we derive the point from Claude Code's settings files and cross-check it
+# against the compactions that really happen (_check_observed_compaction).
+# Not visible here: --autocompact and environment variables of a single
+# process; the observation check covers those.
+
+AUTO_COMPACT_AUTO_WINDOW = 400_000
+# Compaction starts this far below the window (documented: 400k → about 367k,
+# 1M → about 967k).
+AUTO_COMPACT_RESERVE = 33_000
+AUTO_COMPACT_MIN_WINDOW = 100_000
+# Idle compaction (long pause, from 200k tokens) is a feature of its own and
+# says nothing about the limit. It fires shortly before the one-hour prompt
+# cache expires.
+IDLE_COMPACT_MIN_GAP_SEC = 50 * 60
+LIMITS_STATE_PATH = CONFIG_DIR / "limits.json"
+MANAGED_SETTINGS_PATH = Path("/etc/claude-code/managed-settings.json")
+
+_json_cache: dict[str, tuple[tuple[int, int], dict]] = {}
+_limits_lock = threading.Lock()
+_compacts_seen: dict[str, int] = {}
+
+
+def _read_json_cached(path: Path) -> dict:
+    """Parsed JSON object of a small file, {} if missing or broken."""
+    try:
+        st = path.stat()
+        key = (st.st_mtime_ns, st.st_size)
+        hit = _json_cache.get(str(path))
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        data = {}
+    _json_cache[str(path)] = (key, data)
+    return data
+
+
+def _canonical_model(model: str) -> str:
+    """claude-haiku-4-5-20251001 / claude-opus-4-6[1m] → without the suffix."""
+    return re.sub(r"-\d{8}$", "", re.sub(r"\[.*\]$", "", model.strip()))
+
+
+def _claude_settings_layers(cwd: str | None) -> list[dict]:
+    """Claude Code's settings files, highest precedence first."""
+    paths = [MANAGED_SETTINGS_PATH]
+    if cwd:
+        project = Path(cwd) / ".claude"
+        paths += [project / "settings.local.json", project / "settings.json"]
+    paths.append(_claude_home() / "settings.json")
+    return [_read_json_cached(p) for p in paths]
+
+
+def _saved_compact_window(layer: dict, model: str) -> int | str | None:
+    """Auto-compact window one settings file sets for a model: tokens, "auto"
+    or None. The per-model entry beats the top-level key of the same file."""
+    per_model = layer.get("modelSettings")
+    values = []
+    if isinstance(per_model, dict):
+        for name, entry in per_model.items():
+            if _canonical_model(name) == model and isinstance(entry, dict):
+                values.append(entry.get("autoCompactWindow"))
+    values.append(layer.get("autoCompactWindow"))
+    for value in values:
+        if value == "auto":
+            return value
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and value >= AUTO_COMPACT_MIN_WINDOW:
+            return value
+    return None
+
+
+def _env_setting(layers: list[dict], name: str) -> str:
+    for layer in layers:
+        env = layer.get("env")
+        if isinstance(env, dict) and name in env:
+            return str(env[name]).strip()
+    return ""
+
+
+def _compact_point(model: str, window: int, cwd: str | None) -> tuple[int, str]:
+    """(tokens at which Claude Code compacts, source). Source is "saved",
+    "auto" or "off"; with "off" the token count is 0."""
+    model = _canonical_model(model)
+    layers = _claude_settings_layers(cwd)
+    enabled = next(
+        (la["autoCompactEnabled"] for la in layers
+         if isinstance(la.get("autoCompactEnabled"), bool)), True)
+    if not enabled or _env_setting(layers, "DISABLE_AUTO_COMPACT").lower() in ("1", "true"):
+        return 0, "off"
+    from_env = _env_setting(layers, "CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+    if from_env.isdigit() and int(from_env) >= AUTO_COMPACT_MIN_WINDOW:
+        saved: int | str | None = int(from_env)
+    else:
+        saved = next(
+            (v for v in (_saved_compact_window(la, model) for la in layers)
+             if v is not None), None)
+    source = "saved" if isinstance(saved, int) else "auto"
+    compact_window = saved if isinstance(saved, int) else AUTO_COMPACT_AUTO_WINDOW
+    return max(0, min(compact_window, window) - AUTO_COMPACT_RESERVE), source
+
+
+def _apply_limits(snap: dict, rollover_percent: int) -> bool:
+    """Put compact_at / compact_source / compact_before_rollover into the
+    snapshot. Returns True if anything changed."""
+    model, window = snap.get("model"), snap.get("context_window")
+    if not isinstance(model, str) or not isinstance(window, int) or window <= 0:
+        return False
+    at, source = _compact_point(model, window, snap.get("session_cwd"))
+    new = {
+        "compact_at": at,
+        "compact_source": source,
+        "compact_before_rollover": 0 < at < window * rollover_percent / 100,
+    }
+    changed = any(snap.get(k) != v for k, v in new.items())
+    snap.update(new)
+    return changed
+
+
+def _fmt_tokens_de(n: int) -> str:
+    return f"{n:,}".replace(",", ".")
+
+
+def _model_label(model: str) -> str:
+    """claude-opus-5-6 → "Opus 5.6"."""
+    m = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d+))?", model)
+    if not m:
+        return model
+    return f"{m[1].capitalize()} {m[2]}" + (f".{m[3]}" if m[3] else "")
+
+
+def _model_version(model: str) -> tuple[str, tuple[int, ...]]:
+    m = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d+))?", model)
+    return (m[1], tuple(int(x) for x in m.groups()[1:] if x)) if m else (model, ())
+
+
+def _predecessor(model: str, candidates) -> str | None:
+    """Newest older version of the same model family among the candidates."""
+    family, version = _model_version(model)
+    older = [c for c in candidates
+             if _model_version(c)[0] == family and _model_version(c)[1] < version]
+    return max(older, key=lambda c: _model_version(c)[1], default=None)
+
+
+def _compact_text(at: int) -> str:
+    return f"bei etwa {_fmt_tokens_de(at)} Token" if at else "gar nicht (ausgeschaltet)"
+
+
+def _notify_desktop(title: str, text: str) -> bool:
+    """Desktop message that stays until clicked (urgency critical)."""
+    try:
+        return subprocess.run(
+            ["notify-send", "-a", "Claude Token Monitor", "-u", "critical",
+             "-i", str(HERE / "icon.png"), title, text],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=5, check=False,
+        ).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _limit_message(model: str, new: dict, known: dict) -> tuple[str, str] | None:
+    """Message for a model whose limits changed since we last looked (or that
+    is new), None if there is nothing to report. `known` maps model → record
+    as stored in limits.json; user-wide settings only, no project overrides."""
+    old = known.get(model)
+    label, lines = _model_label(model), []
+    title = f"{label}: Kontextgröße geändert"
+    reference = old
+    if old is None:
+        prev = _predecessor(model, known)
+        if prev is not None:
+            reference = known[prev]
+            title = f"{label}: andere Kontextgröße als {_model_label(prev)}"
+    if reference is not None:
+        if reference.get("window") != new["window"]:
+            lines.append(
+                f"Kontextfenster: {_fmt_tokens_de(new['window'])} Token "
+                f"(vorher {_fmt_tokens_de(reference.get('window') or 0)}).")
+        if reference.get("compact_at") != new["compact_at"]:
+            lines.append(
+                f"Komprimiert wird {_compact_text(new['compact_at'])} "
+                f"(vorher {_compact_text(reference.get('compact_at') or 0)}).")
+    if new["mark"] and (lines or (old or {}).get("mark") != new["mark"]):
+        if not lines:
+            title = f"{label}: Komprimierung vor deiner Rollover-Marke"
+            lines.append(f"Komprimiert wird {_compact_text(new['compact_at'])}.")
+        lines.append(
+            f"Das ist vor deiner Rollover-Marke von {_fmt_tokens_de(new['mark'])} Token.")
+    if not lines:
+        return None
+    if new["source"] == "auto":
+        user = _read_json_cached(_claude_home() / "settings.json").get("modelSettings")
+        saved = {
+            _canonical_model(k): v["autoCompactWindow"]
+            for k, v in (user.items() if isinstance(user, dict) else ())
+            if isinstance(v, dict) and isinstance(v.get("autoCompactWindow"), int)
+        }
+        prev = _predecessor(model, saved)
+        if prev is not None:
+            lines.append(
+                f"Für {_model_label(prev)} sind {_fmt_tokens_de(saved[prev])} gespeichert, "
+                f"für {label} nichts. Übernehmen: im Chat /autocompact {saved[prev]} eingeben.")
+        else:
+            lines.append(
+                f"Ändern: im Chat /autocompact {new['window']} eingeben.")
+    return title, "\n".join(lines)
+
+
+def _check_limits(snaps: list[dict], settings: dict) -> None:
+    """Compare the user-wide limits of all models in use with the last known
+    ones (limits.json) and report changes once."""
+    in_use = {
+        _canonical_model(s["model"]): s["context_window"]
+        for s in snaps
+        if isinstance(s.get("model"), str) and isinstance(s.get("context_window"), int)
+        and s["context_window"] > 0 and s.get("session_active") and not s.get("is_worker")
+    }
+    if not in_use:
+        return
+    with _limits_lock:
+        known = {k: v for k, v in _read_json_cached(LIMITS_STATE_PATH).items()
+                 if isinstance(v, dict)}
+        dirty = False
+        for model, window in in_use.items():
+            at, source = _compact_point(model, window, None)
+            mark = window * settings["rollover_percent"] // 100
+            new = {"window": window, "compact_at": at, "source": source,
+                   "mark": mark if 0 < at < mark else 0}
+            if known.get(model) == new:
+                continue
+            message = _limit_message(model, new, known)
+            if message and settings["notify"]:
+                _notify_desktop(*message)
+            known[model] = new
+            dirty = True
+        if dirty:
+            try:
+                CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+                tmp = LIMITS_STATE_PATH.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps(known, indent=2))
+                tmp.replace(LIMITS_STATE_PATH)
+            except OSError as e:
+                sys.stderr.write(f"[server] could not persist limits: {e}\n")
+
+
+def _last_auto_compaction(path: str) -> tuple[int, float] | None:
+    """(tokens before, seconds since the reply before it) of the newest
+    automatic compaction near the end of a session file."""
+    def ts(rec: dict) -> float | None:
+        try:
+            return datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (KeyError, ValueError, AttributeError):
+            return None
+
+    try:
+        lines, _ = _read_tail_lines(Path(path), CHAT_DETAIL_TAIL_MAX_BYTES)
+    except OSError:
+        return None
+    last_reply, result = None, None
+    for line in lines:
+        if '"assistant"' not in line and '"compact_boundary"' not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("type") == "assistant":
+            last_reply = ts(rec) or last_reply
+        elif rec.get("subtype") == "compact_boundary":
+            meta, when = rec.get("compactMetadata"), ts(rec)
+            if not isinstance(meta, dict) or meta.get("trigger") != "auto":
+                result = None  # a manual /compact is no evidence
+            elif isinstance(meta.get("preTokens"), int):
+                gap = when - last_reply if when and last_reply else 0.0
+                result = (meta["preTokens"], gap)
+    return result
+
+
+def _check_observed_compaction(sid: str, snap: dict, settings: dict) -> None:
+    """Report a compaction that came clearly earlier than the settings say —
+    the safety net for limits we cannot see or that a new Claude Code version
+    moved. Compactions from before the monitor started are not reported."""
+    count = snap.get("compact_count") or 0
+    seen = _compacts_seen.get(sid)
+    _compacts_seen[sid] = count
+    if seen is None or count <= seen or snap.get("is_worker"):
+        return
+    expected, path = snap.get("compact_at"), snap.get("session_path")
+    if not path or expected is None:
+        return
+    hit = _last_auto_compaction(path)
+    if hit is None or hit[1] >= IDLE_COMPACT_MIN_GAP_SEC:
+        return
+    if expected and hit[0] >= expected * 0.9:
+        return
+    if settings["notify"]:
+        _notify_desktop(
+            f"{_model_label(_canonical_model(snap.get('model') or '?'))}: "
+            "früher komprimiert als erwartet",
+            f"{_tilde(snap.get('session_cwd')) or sid}: komprimiert bei "
+            f"{_fmt_tokens_de(hit[0])} Token, erwartet {_compact_text(expected)}.\n"
+            "Die Grenze dieses Chats zeigt /autocompact ohne Wert.")
+
+
 def _enrich_snapshot(snap: dict) -> dict:
-    """Add session_path (absolute), the ~-shortened cwd and the cached
-    workspace name (resolved by the sweeper) to the snapshot."""
+    """Add session_path (absolute), the ~-shortened cwd, the cached
+    workspace name (resolved by the sweeper) and the auto-compact point to
+    the snapshot."""
     sid = snap.get("session_id")
     if not sid:
         return snap
+    _apply_limits(snap, _load_settings()["limits"]["rollover_percent"])
     short = _tilde(snap.get("session_cwd"))
     if short and short != snap.get("session_cwd"):
         snap["session_cwd_short"] = short
@@ -754,6 +1093,7 @@ def _sweeper_thread() -> None:
         time.sleep(3)
         with _state_lock:
             items = list(_sessions.items())
+        limits = _load_settings()["limits"]
         procs = _ClaudeProcs()
         try:
             windows = _wmctrl_windows()
@@ -807,8 +1147,11 @@ def _sweeper_thread() -> None:
                     sid, snap, windows, desktops, procs, now_active,
                 )
             _workspace_by_sid[sid] = workspace
+            limits_changed = _apply_limits(snap, limits["rollover_percent"])
+            _check_observed_compaction(sid, snap, limits)
             if (
-                snap.get("session_active") != now_active
+                limits_changed
+                or snap.get("session_active") != now_active
                 or new_mtime != snap.get("last_modified")
                 or snap.get("workspace") != workspace
             ):
@@ -821,6 +1164,7 @@ def _sweeper_thread() -> None:
                 with _state_lock:
                     _sessions[sid] = snap
                 _broadcast({"type": "snapshot", "data": snap})
+        _check_limits([snap for _, snap in items], limits)
 
 
 def _find_session_for_sid(sid: str) -> Path | None:
@@ -2141,6 +2485,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         disp_in = body.get("display") or {}
         if isinstance(disp_in, dict) and disp_in.get("sort") in DISPLAY_SORT_MODES:
             current["display"]["sort"] = disp_in["sort"]
+        _merge_limits(body.get("limits"), current["limits"])
         try:
             _save_settings(current)
         except OSError as e:

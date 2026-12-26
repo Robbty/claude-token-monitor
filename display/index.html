@@ -32,7 +32,7 @@
           <span class="toggle__slider"></span>
           <span class="toggle__label">Leere</span>
         </label>
-        <button id="plan-settings-btn" class="help-btn" title="Plan-Anzeige konfigurieren">⚙</button>
+        <button id="plan-settings-btn" class="help-btn" title="Plan-Anzeige und Kontextgröße konfigurieren">⚙</button>
         <button id="chats-btn" class="help-btn" title="Letzte Chats anzeigen">🕘</button>
         <button id="help-btn" class="help-btn" title="Bedienungsanleitung anzeigen">📖</button>
         <span id="conn" class="conn conn--disconnected" title="Verbindung zum Server">●</span>
@@ -70,7 +70,7 @@
   </div>
 
   <div id="plan-settings" class="settings-popover hidden">
-    <div class="settings-popover__title">Plan-Anzeige</div>
+    <div class="settings-popover__title">Einstellungen</div>
     <label class="settings-popover__row">
       <input type="checkbox" id="ps-enabled" />
       <span>Plan-Tracking aktivieren <small>(liest <code>~/.claude/.credentials.json</code> und ruft api.anthropic.com auf)</small></span>
@@ -80,6 +80,11 @@
       <label class="settings-popover__row"><input type="checkbox" id="ps-row-main" /> <span>Plan (5h / 7d Hauptkontingent)</span></label>
       <label class="settings-popover__row"><input type="checkbox" id="ps-row-credits" /> <span>Extra-Nutzung (Credits)</span></label>
       <div id="ps-rows-dynamic"></div>
+    </div>
+    <div class="settings-popover__group">
+      <div class="settings-popover__group-label">Kontextgröße</div>
+      <label class="settings-popover__row"><input type="checkbox" id="ps-limits-notify" /> <span>Mitteilung, wenn sich Kontextfenster oder Komprimierungsgrenze ändern</span></label>
+      <label class="settings-popover__row"><input type="number" id="ps-limits-rollover" min="0" max="99" step="5" /> <span>Rollover-Marke in % des Kontextfensters <small>(0 = keine; warnt, wenn Claude Code vorher komprimiert)</small></span></label>
     </div>
   </div>
 
@@ -100,6 +105,7 @@
     <article class="session">
       <div class="bar" title="">
         <div class="bar__fill"></div>
+        <div class="bar__limit hidden"></div>
         <div class="bar__label">
           <span class="free"></span>&nbsp;/&nbsp;<span class="pctfree"></span>%&nbsp;frei
         </div>

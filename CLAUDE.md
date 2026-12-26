@@ -288,6 +288,24 @@ dazugekommen (alles im Initial-Commit, live getestet):
   rendert „Name · ~/pfad" (Präfix gedimmt, `.workspace`), Tooltip nennt
   Arbeitsfläche + vollen Pfad. Ohne wmctrl/zuordenbares Fenster kein Präfix;
   bei wmctrl-Ausfall bleibt der letzte bekannte Wert stehen.
+- **Komprimierungsgrenze + Mitteilung** (2026-12-26): Kontextfenster und
+  Auto-Compact-Fenster sind zwei Zahlen. Seit Claude Code 2.1.354 (Opus 5.6)
+  gilt ohne gespeicherten Wert „auto“ = 400k bei 1M-Modellen (komprimiert bei
+  ~367k, mit 1M bei ~967k; `AUTO_COMPACT_RESERVE`), und ein mit `/autocompact`
+  gespeicherter Wert (`modelSettings.<modell>.autoCompactWindow`) wird von einer
+  neuen Modellversion nicht übernommen. server.py leitet die Grenze aus den
+  settings-Dateien ab (`_compact_point`: managed > local > project > user,
+  Umgebungsvariable aus `env` zuerst, `autoCompactEnabled: false` = aus) und
+  schickt `compact_at`/`compact_source`/`compact_before_rollover` im Snapshot →
+  Strich im Balken. `_check_limits` meldet Änderungen je Modell einmal per
+  `notify-send` (Stand in `limits.json` neben der `config.json`, nur
+  Nutzer-Einstellungen, keine Projekt-Ausnahmen); `_check_observed_compaction`
+  meldet als Sicherheitsnetz jede Komprimierung unter 90 % des erwarteten
+  Punkts. Idle-Compaction (≥ 200k Token, real nach 55 min Pause, Schlüssel
+  `idleCompaction`) ist davon ausgenommen. Einstellungen `limits.{notify,
+  rollover_percent}` (Default an/0). `used_percentage` der Statuszeile rechnet
+  seit 2.1.336 gegen das Auto-Compact-Fenster, `claude-tokens` gegen das volle.
+  Tests nur mit ersetztem `notify-send`.
 - **Sticky-Fenster**: Haupt- und Unterfenster pinnen sich beim Laden via
   `POST /sticky` (wmctrl `add,sticky`) auf alle Arbeitsflächen; abschaltbar
   über `windows.sticky` in der Config. Endpoint akzeptiert nur Titel mit

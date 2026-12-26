@@ -85,6 +85,46 @@ oder kein Fenster zuzuordnen ist (z. B. IDE-integriertes Terminal ohne
 - **Hover-Tooltip** zeigt alle Werte: Token verbraucht, frei, Kontextfenster
   gesamt, Prozentangaben.
 
+### Komprimierungsgrenze (Strich im Balken)
+
+Claude Code fasst einen Chat zusammen, bevor das Kontextfenster voll ist. Wo
+das passiert, zeigt der **Strich im Balken**; der Tooltip nennt die Tokenzahl
+und ob sie aus der Vorgabe „auto“ oder aus einer gespeicherten Einstellung
+kommt. Kein Strich heißt: Die automatische Komprimierung ist aus. Bei Modellen
+mit 1 Mio. Token bedeutet „auto“ eine Grenze von 400.000, komprimiert wird bei
+etwa 367.000.
+
+**Grenze ändern** (gilt für das Modell des Chats und wird gespeichert):
+
+1. Im Chat `/autocompact` ohne Wert eingeben: zeigt die aktuelle Grenze.
+2. `/autocompact 1m` eingeben: volles Fenster, komprimiert wird bei etwa
+   967.000. Zurück zur Vorgabe geht es mit `/autocompact auto`.
+
+Eine neue Modellversion übernimmt die gespeicherte Grenze der alten **nicht**.
+Deshalb schickt der Monitor eine **Desktop-Mitteilung** (per `notify-send`,
+bleibt bis zum Anklicken stehen), wenn
+
+- sich Kontextfenster oder Komprimierungsgrenze eines Modells ändern,
+- eine neue Modellversion andere Werte hat als die vorige,
+- die Grenze vor deiner Rollover-Marke liegt (der Strich wird dann rot),
+- ein Chat deutlich früher komprimiert wurde als erwartet.
+
+Einstellen im **⚙-Menü** unter „Kontextgröße“: die Mitteilung an oder aus und
+die **Rollover-Marke** in Prozent des vollen Fensters, also der Stand, bei dem du
+selbst einen neuen Chat beginnst (0 = keine). Jede Änderung wird einmal
+gemeldet; die zuletzt bekannten Werte stehen in
+`~/.config/claude-token-monitor/limits.json`.
+
+Gelesen werden nur Claude Codes Einstellungsdateien (`settings.json` für Nutzer
+und Projekt). Eine Grenze, die nur für einen einzelnen Start gilt
+(`claude --autocompact …` oder eine Umgebungsvariable), kennt der Monitor
+nicht. Komprimierungen nach einer langen Pause („Idle compaction“, ab 200.000
+Token) hängen nicht an dieser Grenze und werden nicht gemeldet.
+
+Die Prozentzahl in Claude Codes eigener Statuszeile rechnet gegen die
+Komprimierungsgrenze, der Monitor gegen das volle Kontextfenster. Dieselben
+200.000 Token sind dort 50 %, hier 20 %.
+
 ### Modell · Effort
 
 Rechts neben dem Pfad steht — sofern bekannt — ein kleines Badge mit dem
@@ -667,6 +707,8 @@ Von oben nach unten:
   - `xdg-open` (in jedem Linux-Desktop dabei)
   - `wmctrl` (`sudo apt install wmctrl`)
   - `xclip` oder `wl-clipboard` (`sudo apt install xclip`)
+  - `notify-send` (`sudo apt install libnotify-bin`) — für die Mitteilung bei
+    geänderter Kontextgröße
   - `xdotool` (`sudo apt install xdotool`) — nur für das direkte
     Handover-Erzeugen per ↻ (ohne fällt der Button aufs Kopieren zurück)
 

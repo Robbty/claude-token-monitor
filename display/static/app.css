@@ -128,6 +128,19 @@ html, body {
   border-radius: 3px 0 0 3px;
 }
 
+/* Auto-compact point: a thin tick, red when it lies before the user's
+ * rollover mark. */
+.bar__limit {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(255, 255, 255, 0.75);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+}
+.bar__limit.hidden { display: none; }
+.bar__limit--warn { background: hsl(0, 90%, 62%); }
+
 .bar__label {
   position: absolute;
   inset: 0;
@@ -599,6 +612,14 @@ html, body {
   padding: 0 4px;
   border-radius: 2px;
   font-size: 10.5px;
+}
+
+.settings-popover__row input[type="number"] {
+  width: 52px;
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
 }
 
 .settings-popover__row input[type="checkbox"] {
