@@ -182,6 +182,15 @@ Zwischenablage — praktisch für `claude-tokens --thread <UUID>`.
 | **📋** | Kopiert den absoluten Pfad zur Session-Datei (`~/.claude/projects/…/<uuid>.jsonl`) in die Zwischenablage |
 | **↻** | Erzeugt das Handover **direkt in der Session**: Der Prompt wird ins Terminal der Session eingefügt und abgeschickt (Zwischenablage + Paste-Tastendruck + Return per `xdotool`; nur bei exaktem `WINDOWID`-Match, siehe ⚡). Ein bestehendes `HANDOVER.md` wird dabei nur aktualisiert. Die Karte zeigt danach „⏳ Handover läuft" und fragt, sobald `HANDOVER.md` geschrieben und die Session wieder ruhig ist: „Chat schließen? Ja/✕" — „Ja" schickt `/exit` an dasselbe Terminal. Ohne `xdotool`, ohne exaktes Fenster (z. B. IDE-Terminal) oder bei beendeter Session wird der Prompt wie früher **nur kopiert** (Toast nennt den Grund) |
 
+Der Prompt wird **ohne Zeilenumbrüche** eingefügt; mit Umbrüchen fragt
+xfce4-terminal manchmal „Potenziell unsicheres Einfügen“ und Claude Code
+verschluckt das erste Enter. Nach dem Abschicken sieht der Monitor in der
+Session-Datei nach, ob der Prompt angekommen ist, und drückt sonst noch
+höchstens zweimal Enter. Klappt es trotzdem nicht, sagt der Toast „Prompt steht
+im Chat, wurde aber nicht abgeschickt“: dann im Terminal selbst Enter drücken.
+Ist im Chat eine Rückfrage offen (Auswahl oder Berechtigung), tippt der Monitor
+gar nicht hinein und kopiert den Prompt nur.
+
 Sicherheitsnetz beim ↻-Einfügen: Unmittelbar vor dem Einfüge-Tastendruck prüft
 der Monitor, ob die Zwischenablage noch den Handover-Prompt enthält (kopierst
 du genau in dieser Sekunde etwas anderes, würde sonst dein Text eingefügt).

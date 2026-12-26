@@ -164,8 +164,12 @@
             // In der Session kam ein anderer Text an (z. B. weil die
             // Zwischenablage im selben Moment überschrieben wurde).
             toast("Achtung: In der Session kam ein anderer Text an — bitte das Terminal prüfen!", true);
+          } else if (r.injected && r.verified !== true) {
+            // Eingefügt, aber in der Session-Datei kam nichts an.
+            toast("Prompt steht im Chat, wurde aber nicht abgeschickt — bitte dort Enter drücken", true);
+            startHandoverWatch(sid, r.started);
           } else if (r.injected) {
-            toast("Handover-Prompt in die Session eingefügt");
+            toast("Handover-Prompt an die Session geschickt");
             startHandoverWatch(sid, r.started);
           } else {
             // Kein exaktes Fenster / kein xdotool / Session tot — der Prompt

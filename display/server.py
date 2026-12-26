@@ -1239,6 +1239,14 @@ def _is_worker_file(path: Path) -> bool:
     return path.parent.name == "subagents"
 
 
+# Claude Code wraps multi-line pastes: <pasted_content id="2df3">…</pasted_content id="2df3">
+_PASTE_TAG_RE = re.compile(r'</?pasted_content id="[0-9a-fA-F]+">')
+
+
+def _strip_paste_tags(text: str) -> str:
+    return _PASTE_TAG_RE.sub("", text).strip()
+
+
 def _is_real_user_text(rec: dict, allow_sidechain: bool = False) -> str | None:
     """The text the user actually typed, or None. Tool results arrive as user
     records with array content; meta/sidechain/command records are noise.
@@ -1251,7 +1259,7 @@ def _is_real_user_text(rec: dict, allow_sidechain: bool = False) -> str | None:
     content = (rec.get("message") or {}).get("content")
     if not isinstance(content, str):
         return None
-    text = content.strip()
+    text = _strip_paste_tags(content)
     if not text or _NON_PROMPT_RE.match(text):
         return None
     return text
@@ -2071,7 +2079,8 @@ def _exact_session_window(cwd: str, sid: str | None) -> tuple[str, str] | None:
 
 
 def _user_text_since(path: str, offset: int) -> str | None:
-    """Last real user prompt written to a session file after byte `offset`."""
+    """Last real user prompt written to a session file after byte `offset`,
+    including one that was queued behind a running turn."""
     try:
         with open(path, "rb") as f:
             f.seek(offset)
@@ -2084,34 +2093,78 @@ def _user_text_since(path: str, offset: int) -> str | None:
             rec = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if isinstance(rec, dict):
+        if not isinstance(rec, dict):
+            continue
+        if rec.get("type") == "queue-operation" and rec.get("operation") == "enqueue":
+            queued = rec.get("content")
+            if isinstance(queued, str) and not queued.lstrip().startswith("<task-notification"):
+                last = _strip_paste_tags(queued) or last
+        else:
             last = _is_real_user_text(rec) or last
     return last
 
 
-def _verify_submitted(path: str | None, offset: int, text: str) -> bool | None:
-    """After an injection: did exactly our prompt arrive in the session?
-    True/False, or None if no prompt was recorded within a few seconds
-    (e.g. queued behind a running turn)."""
-    if not path:
-        return None
-    deadline = time.time() + 5.0
-    while time.time() < deadline:
-        time.sleep(0.25)
-        arrived = _user_text_since(path, offset)
-        if arrived is not None:
-            if arrived.startswith("[Pasted text"):
-                return None  # placeholder instead of the text — can't tell
-            norm = lambda t: " ".join(t.split())  # noqa: E731 — whitespace-insensitive
-            return norm(arrived) == norm(text)
+def _session_is_waiting(sid: str) -> bool:
+    """True while a question or permission dialog is open in the session
+    (Claude Code's registry says so). Keystrokes would answer the dialog, so
+    nothing may be injected then. Older versions without the field: False."""
+    try:
+        entries = list((_claude_home() / "sessions").glob("*.json"))
+    except OSError:
+        return False
+    for path in entries:
+        if _registered_session(Path("/proc") / path.stem) != sid:
+            continue
+        try:
+            if json.loads(path.read_text()).get("status") == "waiting":
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
+SUBMIT_ATTEMPTS = 3
+SUBMIT_WAIT_SEC = 1.5
+
+
+def _submit_prompt(
+    win_id: str, sid: str, path: str | None, offset: int, text: str
+) -> bool | None:
+    """Press Return until the pasted prompt shows up in the session file.
+
+    Claude Code (seen with 2.1.358) swallows the first Return after a
+    multi-line paste, however long we wait before pressing it; a second one
+    submits. So: press, look, and press again only if nothing arrived. The
+    record is written within a fraction of a second, also for a prompt queued
+    behind a running turn. Each press requires that our window still has the
+    focus and that no dialog is open.
+
+    Returns whether the text that arrived is ours (False = something else was
+    submitted — warn!), None if nothing was submitted as far as we can tell."""
+    norm = lambda t: " ".join(t.split())  # noqa: E731 — whitespace-insensitive
+    for _ in range(SUBMIT_ATTEMPTS if path else 1):
+        if _active_window_id() != _win_id_int(win_id) or _session_is_waiting(sid):
+            return None
+        if not _xdotool("key", "--clearmodifiers", "Return"):
+            return None
+        deadline = time.time() + SUBMIT_WAIT_SEC
+        while path and time.time() < deadline:
+            time.sleep(0.1)
+            arrived = _user_text_since(path, offset)
+            if arrived is not None:
+                if arrived.startswith("[Pasted text"):
+                    return None  # placeholder instead of the text — can't tell
+                return norm(arrived) == norm(text)
     return None
 
 
 def _inject_input(win_id: str, wm_class: str, mode: str, text: str) -> str | None:
-    """Deliver input into a terminal window and submit it with Return.
+    """Deliver input into a terminal window.
     mode "paste": text is already in the selections, send the paste keystroke
-    (bracketed paste keeps multi-line prompts from submitting early).
-    mode "type": type text directly (single-line only, e.g. "/exit").
+    (bracketed paste keeps multi-line prompts from submitting early). Does
+    not submit — that is _submit_prompt's job.
+    mode "type": type text directly (single-line only, e.g. "/exit") and
+    submit it with Return.
     Returns an error string, or None on success. Keystrokes go through XTEST
     (focused window), so we verify the focus actually arrived first — if the
     user switched windows meanwhile, we abort rather than type elsewhere."""
@@ -2140,9 +2193,10 @@ def _inject_input(win_id: str, wm_class: str, mode: str, text: str) -> str | Non
         keys = "shift+Insert" if "xterm" in wm_class.lower() else "ctrl+shift+v"
         if not _xdotool("key", "--clearmodifiers", keys):
             return "paste keystroke failed"
-    else:
-        if not _xdotool("type", "--clearmodifiers", "--delay", "40", text):
-            return "typing failed"
+        time.sleep(0.3)  # let the TUI ingest the paste
+        return None
+    if not _xdotool("type", "--clearmodifiers", "--delay", "40", text):
+        return "typing failed"
     time.sleep(0.3)  # let the TUI ingest the input before submitting
     if not _xdotool("key", "--clearmodifiers", "Return"):
         return "return keystroke failed"
@@ -2752,6 +2806,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         def fallback(reason: str) -> None:
+            _set_selections(text)  # may hold the one-line variant by now
             self._json_ok(extra={"injected": False, "copied": True, "reason": reason})
 
         if not snap.get("session_active"):
@@ -2766,6 +2821,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if hit is None:
             fallback("kein exaktes Terminal-Fenster (WINDOWID) gefunden")
             return
+        if _session_is_waiting(sid):
+            fallback("im Chat ist eine Rückfrage offen")
+            return
         session_path = snap.get("session_path")
         try:
             size_before = os.path.getsize(session_path) if session_path else 0
@@ -2773,14 +2831,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
             size_before = 0
         started = time.time()
         try:
-            err = _inject_input(hit[0], hit[1], "paste", text)
+            # One line on purpose: line breaks make xfce4-terminal ask
+            # "potentially unsafe paste" whenever bracketed paste is off, and
+            # make Claude Code swallow the first Return. The prompt reads the
+            # same without them.
+            one_line = " ".join(text.split())
+            err = (
+                _inject_input(hit[0], hit[1], "paste", one_line)
+                if _set_selections(one_line) else "no clipboard tool found"
+            )
         except FileNotFoundError:
             fallback("xdotool nicht installiert")
             return
         if err:
             fallback(err)
             return
-        verified = _verify_submitted(session_path, size_before, text)
+        verified = _submit_prompt(hit[0], sid, session_path, size_before, text)
         if verified is False:
             sys.stderr.write("[server] handover: submitted text differs from the prompt!\n")
         self._json_ok(extra={"injected": True, "started": started, "verified": verified})
@@ -2846,6 +2912,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         hit = _exact_session_window(cwd, sid)
         if hit is None:
             self.send_error(404, "no exact terminal window (WINDOWID)")
+            return
+        if _session_is_waiting(sid):
+            self.send_error(409, "a dialog is open in the session")
             return
         try:
             err = _inject_input(hit[0], hit[1], "type", "/exit")
