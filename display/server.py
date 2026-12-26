@@ -2175,7 +2175,7 @@ def _inject_input(win_id: str, wm_class: str, mode: str, text: str) -> str | Non
         if _active_window_id() == target:
             break
     else:
-        return "window did not take focus"
+        return "Terminal-Fenster bekam den Fokus nicht"
     if mode == "paste":
         # The clipboard is shared with everything else on the desktop: a copy
         # (or a terminal's copy-on-select) between setting it and pasting
@@ -2838,7 +2838,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             one_line = " ".join(text.split())
             err = (
                 _inject_input(hit[0], hit[1], "paste", one_line)
-                if _set_selections(one_line) else "no clipboard tool found"
+                if _set_selections(one_line) else "keine Zwischenablage verfügbar"
             )
         except FileNotFoundError:
             fallback("xdotool nicht installiert")
