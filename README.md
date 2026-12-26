@@ -466,9 +466,9 @@ nicht-alphanumerische Zeichen (also nicht nur `/` und `.`, sondern z. B. auch
 `_`) durch `-` ersetzt ist:
 
 ```text
-/home/peter                 → -home-peter
-/home/peter/.codex          → -home-peter--codex
-/home/peter/nc_peter/foo    → -home-peter-nc-peter-foo
+/home/anna                → -home-anna
+/home/anna/.codex         → -home-anna--codex
+/home/anna/nc_anna/foo    → -home-anna-nc-anna-foo
 ```
 
 Der Dateiname ist die Session-UUID (`<uuid>.jsonl`). Drei Auswahl-Modi, in

@@ -2,7 +2,7 @@
 //!
 //! Layout: `~/.claude/projects/<encoded-cwd>/<uuid>.jsonl`. The directory name
 //! is the session's working directory with every non-alphanumeric character
-//! replaced by `-` (e.g. `/home/peter/nc_peter` -> `-home-peter-nc-peter`).
+//! replaced by `-` (e.g. `/home/anna/nc_anna` -> `-home-anna-nc-anna`).
 //! The file stem is the session UUID.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub fn claude_home() -> Result<PathBuf> {
 
 /// Encode an absolute cwd to its Claude `projects/` directory name. Claude
 /// Code replaces every non-alphanumeric character with `-` (verified: `_`
-/// becomes `-` too — `/home/peter/nc_peter/…` maps to `-home-peter-nc-peter-…`,
+/// becomes `-` too — `/home/anna/nc_anna/…` maps to `-home-anna-nc-anna-…`,
 /// so replacing only `/` and `.` would miss such projects entirely).
 pub fn encode_cwd(path: &Path) -> String {
     path.to_string_lossy()
