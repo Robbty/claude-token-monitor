@@ -15,33 +15,61 @@ OpenAIs Codex. Beide lassen sich parallel installieren und betreiben
 
 ## Schnellinstallation (ohne Bauen)
 
-> Vorgefertigte Binaries und ein `scripts/build.sh`-Bundle folgen mit dem ersten
-> getaggten Release (Phase 5). Bis dahin → [Bauen](#bauen) aus dem Quellcode.
+Zu jedem [Release](https://github.com/Robbty/claude-token-monitor/releases) gibt
+es ein fertiges Paket für x86_64-Linux und WSL2,
+`claude-token-monitor-v<version>-x86_64-linux-musl.tar.gz`. Darin liegen das
+statisch verlinkte `claude-tokens` (läuft ohne Abhängigkeiten), die
+[Display-App](#display-app-statusfenster-ohne-browser-chrome) und die Prüfsumme.
+Zum Herunterladen wird `curl` gebraucht (`sudo apt install curl`, falls es fehlt).
 
-Sobald Releases vorliegen, statisch verlinkte Variante (läuft auf jedem
-x86_64-Linux/WSL2 ohne Abhängigkeiten):
+**1. Neueste Version herunterladen und entpacken**, nach
+`~/.local/share/claude-token-monitor`:
+
+```bash
+REPO=https://github.com/Robbty/claude-token-monitor
+VERSION=$(basename "$(curl -fsSL -o /dev/null -w '%{url_effective}' "$REPO/releases/latest")")
+echo "Neueste Version: $VERSION"
+mkdir -p ~/.local/share/claude-token-monitor
+curl -fsSL "$REPO/releases/download/$VERSION/claude-token-monitor-$VERSION-x86_64-linux-musl.tar.gz" \
+  | tar -xz -C ~/.local/share/claude-token-monitor --strip-components=1
+```
+
+**2. Prüfen, ob alles heil angekommen ist** (optional, aber empfohlen; richtig ist
+die Ausgabe `claude-tokens: OK`):
+
+```bash
+(cd ~/.local/share/claude-token-monitor && sha256sum -c SHA256SUMS)
+```
+
+**3. `claude-tokens` installieren.** Der mittlere Befehl trägt `~/.local/bin` in
+die `~/.bashrc` ein, falls es noch nicht im `$PATH` liegt; der letzte zeigt die
+installierte Version:
 
 ```bash
 mkdir -p ~/.local/bin
-curl -sSL https://github.com/Robbty/claude-token-monitor/releases/latest/download/claude-tokens-x86_64-linux-musl \
-  -o ~/.local/bin/claude-tokens
-chmod +x ~/.local/bin/claude-tokens
+install -m 755 ~/.local/share/claude-token-monitor/claude-tokens ~/.local/bin/claude-tokens
+command -v claude-tokens >/dev/null || {
+  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+  export PATH="$HOME/.local/bin:$PATH"
+}
 claude-tokens --version
 ```
 
-Falls `~/.local/bin` nicht im `$PATH` liegt, in `~/.bashrc` ergänzen:
+**4. Statusfenster starten** (braucht `python3` und einen Chromium-basierten
+Browser, siehe [Voraussetzungen](#voraussetzungen)):
 
 ```bash
-export PATH="$HOME/.local/bin:$PATH"
+~/.local/share/claude-token-monitor/display/launcher.sh
 ```
 
-Integrität prüfen (optional, aber empfohlen):
+**5. Eintrag im Anwendungsmenü und Symbol auf dem Desktop anlegen** (optional):
 
 ```bash
-curl -sSL https://github.com/Robbty/claude-token-monitor/releases/latest/download/SHA256SUMS \
-  | grep claude-tokens-x86_64-linux-musl \
-  | sha256sum -c -
+~/.local/share/claude-token-monitor/display/install-desktop.sh
 ```
+
+**Aktualisieren:** Die Befehle aus 1 bis 3 noch einmal ausführen, dann alle
+Monitor-Fenster schließen und den Monitor neu starten.
 
 ## Bauen
 
